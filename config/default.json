@@ -1,0 +1,175 @@
+{
+  "bot": {
+    "token": "",
+    "prefix": "-",
+    "status": "online",
+    "activity": {
+      "type": "Watching",
+      "name": "servers"
+    },
+    "intents": [
+      "Guilds",
+      "GuildMessages",
+      "MessageContent",
+      "GuildMembers",
+      "GuildVoiceStates",
+      "GuildPresences",
+      "GuildInvites",
+      "GuildBans",
+      "GuildMessageReactions",
+      "DirectMessages",
+      "GuildModeration"
+    ]
+  },
+  "database": {
+    "type": "json",
+    "dataDirectory": "data",
+    "backupInterval": 86400000,
+    "maxBackups": 7
+  },
+  "cache": {
+    "maxSize": 1000,
+    "defaultTTL": 300000,
+    "cleanupInterval": 60000
+  },
+  "rateLimits": {
+    "commands": {
+      "windowMs": 60000,
+      "maxRequests": 10
+    },
+    "tickets": {
+      "windowMs": 300000,
+      "maxRequests": 3
+    },
+    "giveaways": {
+      "windowMs": 3600000,
+      "maxRequests": 5
+    },
+    "api": {
+      "windowMs": 60000,
+      "maxRequests": 100
+    }
+  },
+  "logging": {
+    "level": "info",
+    "file": "logs/bot.log",
+    "console": true,
+    "timestamp": true,
+    "colors": true
+  },
+  "moderation": {
+    "logChannel": null,
+    "modRole": null,
+    "adminRole": null,
+    "autoMod": {
+      "enabled": true,
+      "maxWarnings": 3,
+      "deleteOffensive": true
+    }
+  },
+  "tickets": {
+    "enabled": true,
+    "category": null,
+    "supportRole": null,
+    "autoClose": {
+      "enabled": true,
+      "hours": 24
+    },
+    "transcripts": {
+      "enabled": true,
+      "channel": null
+    }
+  },
+  "levels": {
+    "enabled": true,
+    "voiceXp": true,
+    "messageXp": {
+      "min": 5,
+      "max": 15
+    },
+    "voiceXpPerMinute": 1,
+    "weeklyReset": {
+      "enabled": true,
+      "day": 0,
+      "hour": 0
+    }
+  },
+  "premium": {
+    "enabled": true,
+    "stripeSecretKey": "",
+    "webhookSecret": "",
+    "successUrl": "",
+    "cancelUrl": ""
+  },
+  "api": {
+    "discord": {
+      "clientId": "",
+      "clientSecret": "",
+      "redirectUri": ""
+    },
+    "youtube": {
+      "apiKey": ""
+    },
+    "spotify": {
+      "clientId": "",
+      "clientSecret": ""
+    },
+    "openai": {
+      "apiKey": ""
+    }
+  },
+  "features": {
+    "welcome": {
+      "enabled": true,
+      "channel": null,
+      "message": "Welcome {user} to {server}!"
+    },
+    "goodbye": {
+      "enabled": false,
+      "channel": null,
+      "message": "Goodbye {user}!"
+    },
+    "autorole": {
+      "enabled": false,
+      "roles": []
+    },
+    "starboard": {
+      "enabled": false,
+      "channel": null,
+      "emoji": "⭐",
+      "threshold": 3
+    },
+    "suggestions": {
+      "enabled": false,
+      "channel": null,
+      "upvoteEmoji": "👍",
+      "downvoteEmoji": "👎"
+    }
+  },
+  "security": {
+    "antiSpam": {
+      "enabled": true,
+      "maxMessages": 5,
+      "timeWindow": 10000
+    },
+    "antiInvite": {
+      "enabled": true,
+      "allowedDomains": []
+    },
+    "antiLink": {
+      "enabled": false,
+      "allowedDomains": []
+    }
+  },
+  "backup": {
+    "enabled": true,
+    "interval": 86400000,
+    "directory": "backup",
+    "maxBackups": 7
+  },
+  "development": {
+    "debug": false,
+    "hotReload": false,
+    "testMode": false
+  }
+}

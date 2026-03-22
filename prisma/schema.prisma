@@ -1,0 +1,373 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Guild Configuration
+model Guild {
+  id                String  @id @default(cuid())
+  guildId           String  @unique
+  name              String
+  ownerId           String
+  prefix            String  @default("!")
+  language          String  @default("en")
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  // Configuration
+  moderationConfig  ModerationConfig?
+  ticketConfig      TicketConfig?
+  levelConfig       LevelConfig?
+  welcomeConfig     WelcomeConfig?
+  verificationConfig VerificationConfig?
+  automodConfig     AutomodConfig?
+  roleConfig        RoleConfig?
+
+  // Relations
+  users             GuildUser[]
+  tickets           Ticket[]
+  infractions       Infraction[]
+  levels            UserLevel[]
+  logs              AuditLog[]
+
+  @@map("guilds")
+}
+
+// Guild Users
+model GuildUser {
+  id          String   @id @default(cuid())
+  guildId     String
+  userId      String
+  username    String
+  displayName String?
+  avatar      String?
+  joinedAt    DateTime
+  lastSeen    DateTime @default(now())
+  isBot       Boolean  @default(false)
+
+  // Relations
+  guild       Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  level       UserLevel?
+  infractions Infraction[]
+  tickets     Ticket[]
+
+  @@unique([guildId, userId])
+  @@map("guild_users")
+}
+
+// User Levels and XP
+model UserLevel {
+  id          String   @id @default(cuid())
+  guildId     String
+  userId      String
+  level       Int      @default(0)
+  xp          Int      @default(0)
+  weeklyXp    Int      @default(0)
+  totalXp     Int      @default(0)
+  lastMessage DateTime @default(now())
+  lastVoice   DateTime @default(now())
+  weekStart   DateTime @default(now())
+
+  // Relations
+  guild       Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  user        GuildUser @relation(fields: [userId], references: [userId], onDelete: Cascade)
+
+  @@unique([guildId, userId])
+  @@map("user_levels")
+}
+
+// Moderation Configuration
+model ModerationConfig {
+  id              String @id @default(cuid())
+  guildId         String @unique
+  logChannelId    String?
+  modRoleId       String?
+  autoModEnabled  Boolean @default(true)
+  strictMode      Boolean @default(false)
+  welcomeMessage  String?
+  goodbyeMessage  String?
+
+  // Relations
+  guild           Guild  @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@map("moderation_configs")
+}
+
+// Infractions
+model Infraction {
+  id          String   @id @default(cuid())
+  guildId     String
+  userId      String
+  moderatorId String
+  type        String   // warn, timeout, kick, ban
+  reason      String
+  duration    Int?     // in seconds, null for permanent
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  expiresAt   DateTime?
+
+  // Relations
+  guild       Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  user        GuildUser @relation(fields: [userId], references: [userId], onDelete: Cascade)
+
+  @@map("infractions")
+}
+
+// Ticket System
+model TicketConfig {
+  id                   String @id @default(cuid())
+  guildId              String @unique
+  categoryId           String?
+  logChannelId         String?
+  archiveChannelId     String?
+  transcriptEnabled    Boolean @default(true)
+  autoCloseEnabled     Boolean @default(true)
+  autoCloseAfter       Int     @default(30) // minutes
+  maxTicketsPerUser    Int     @default(3)
+  cooldownMinutes      Int     @default(5)
+
+  // Relations
+  guild                Guild  @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  categories           TicketCategory[]
+
+  @@map("ticket_configs")
+}
+
+model TicketCategory {
+  id          String @id @default(cuid())
+  guildId     String
+  name        String
+  description String?
+  emoji       String?
+  color       String  @default("#5865F2")
+  requiredRoles String[] // JSON array of role IDs
+
+  // Relations
+  config      TicketConfig @relation(fields: [guildId], references: [guildId], onDelete: Cascade)
+  tickets     Ticket[]
+
+  @@map("ticket_categories")
+}
+
+model Ticket {
+  id          String   @id @default(cuid())
+  guildId     String
+  userId      String
+  categoryId  String
+  channelId   String   @unique
+  number      Int
+  subject     String
+  status      String   @default("open") // open, closed, pending
+  priority    String   @default("normal") // normal, high, urgent
+  claimedBy   String?
+  createdAt   DateTime @default(now())
+  closedAt    DateTime?
+  lastActivity DateTime @default(now())
+
+  // Relations
+  guild       Guild     @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  user        GuildUser @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  category    TicketCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  messages    TicketMessage[]
+  notes       TicketNote[]
+
+  @@map("tickets")
+}
+
+model TicketMessage {
+  id        String   @id @default(cuid())
+  ticketId  String
+  userId    String
+  content   String
+  isStaff   Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  // Relations
+  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@map("ticket_messages")
+}
+
+model TicketNote {
+  id        String   @id @default(cuid())
+  ticketId  String
+  authorId  String
+  content   String
+  createdAt DateTime @default(now())
+
+  // Relations
+  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@map("ticket_notes")
+}
+
+// Level System Configuration
+model LevelConfig {
+  id              String @id @default(cuid())
+  guildId         String @unique
+  enabled         Boolean @default(true)
+  messageXpEnabled Boolean @default(true)
+  voiceXpEnabled  Boolean @default(true)
+  xpPerMessage    Int     @default(15)
+  xpPerMinute     Int     @default(5)
+  maxXpPerDay     Int     @default(1000)
+  cooldownMs      Int     @default(60000)
+  levelUpChannelId String?
+
+  // Relations
+  guild           Guild  @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@map("level_configs")
+}
+
+// Welcome System Configuration
+model WelcomeConfig {
+  id             String @id @default(cuid())
+  guildId        String @unique
+  enabled        Boolean @default(true)
+  channelId      String?
+  dmEnabled      Boolean @default(false)
+  welcomeMessage String?
+  goodbyeMessage String?
+  autoRoleEnabled Boolean @default(false)
+  autoRoleId     String?
+
+  // Relations
+  guild          Guild  @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@map("welcome_configs")
+}
+
+// Verification System Configuration
+model VerificationConfig {
+  id              String @id @default(cuid())
+  guildId         String @unique
+  enabled         Boolean @default(true)
+  mode            String @default("captcha") // captcha, rules, reaction, button
+  verifiedRoleId  String?
+  unverifiedRoleId String?
+  channelId       String?
+  kickOnFail      Boolean @default(false)
+  minAccountAge  Int     @default(7) // days
+  rules           String[] // JSON array
+
+  // Relations
+  guild           Guild  @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@map("verification_configs")
+}
+
+// AutoMod Configuration
+model AutomodConfig {
+  id                    String @id @default(cuid())
+  guildId               String @unique
+  enabled               Boolean @default(true)
+  filterSpam            Boolean @default(true)
+  filterInvites         Boolean @default(true)
+  filterLinks           Boolean @default(false)
+  filterCaps            Boolean @default(true)
+  filterZalgo           Boolean @default(true)
+  filterDuplicates      Boolean @default(true)
+  spamThreshold         Int    @default(5)
+  spamWindow            Int    @default(5000) // ms
+  capsThreshold         Int    @default(70) // percentage
+  mentionThreshold      Int    @default(5)
+  exemptRoles           String[] // JSON array
+  exemptChannels        String[] // JSON array
+  logChannelId          String?
+
+  // Relations
+  guild                 Guild  @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@map("automod_configs")
+}
+
+// Role Configuration
+model RoleConfig {
+  id                    String @id @default(cuid())
+  guildId               String @unique
+  enabled               Boolean @default(true)
+  adminRoleIds          Json   // Map of role names to IDs
+  levelRoleIds          Json   // Map of levels to role IDs
+  selfRolesEnabled      Boolean @default(false)
+  selfRoles             Json   // Array of self-assignable roles
+  roleMenuChannelId     String?
+  roleMenuMessageId     String?
+
+  // Relations
+  guild                 Guild  @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@map("role_configs")
+}
+
+// Audit Logs
+model AuditLog {
+  id        String   @id @default(cuid())
+  guildId   String
+  userId    String
+  action    String
+  targetId  String?
+  targetType String?
+  reason    String?
+  metadata  Json?    // Additional data
+  createdAt DateTime @default(now())
+
+  // Relations
+  guild     Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@map("audit_logs")
+}
+
+// Bot Statistics
+model BotStats {
+  id          String   @id @default(cuid())
+  guildId     String?
+  metric      String
+  value       Float
+  timestamp   DateTime @default(now())
+
+  @@unique([guildId, metric, timestamp])
+  @@map("bot_stats")
+}
+
+// Custom Commands
+model CustomCommand {
+  id        String   @id @default(cuid())
+  guildId   String?
+  name      String
+  response  String
+  enabled   Boolean  @default(true)
+  uses      Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([guildId, name])
+  @@map("custom_commands")
+}
+
+// Blacklisted Words
+model BlacklistedWord {
+  id        String   @id @default(cuid())
+  word      String   @unique
+  severity  Int      @default(1) // 1-3 severity level
+  enabled   Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  @@map("blacklisted_words")
+}
+
+// Whitelisted Words
+model WhitelistedWord {
+  id        String   @id @default(cuid())
+  word      String   @unique
+  createdAt DateTime @default(now())
+
+  @@map("whitelisted_words")
+}

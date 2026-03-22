@@ -1,0 +1,366 @@
+/**
+ * =============================================================================
+ *  systems/levels.js — نظام XP والمستويات والرتب الأسبوعية
+ *
+ *  الميزات:
+ *  ✅ XP للكتابة في جميع القنوات
+ *  ✅ XP للصوت (تتبع دقيقة بدقيقة)
+ *  ✅ رتب تلقائية عند الترقية
+ *  ✅ إشعار ترقية في القناة المحددة
+ *  ✅ Leaderboard أفضل 10
+ *  ✅ رتبة أكثر متكلم أسبوعياً (تُجدَّد كل أحد)
+ *  ✅ معرض XP للمستخدم الفردي
+ * =============================================================================
+ */
+"use strict";
+
+const { EmbedBuilder } = require("discord.js");
+const { getConfig, isMod, readJSON, writeJSON, ts } = require("../utils.js");
+
+// ─── XP الإعدادات ────────────────────────────────────────────────────────
+
+const XP_PER_MESSAGE     = 15;  // XP لكل رسالة
+const XP_PER_VOICE_MIN   = 5;   // XP لكل دقيقة في الصوت
+const XP_COOLDOWN_MS     = 60 * 1000; // cooldown بين رسالتين للـ XP
+const VOICE_TICK_MS      = 60 * 1000; // فاصل حساب XP الصوت
+
+// ─── حساب المستوى من XP ──────────────────────────────────────────────────
+// المعادلة: XP_للمستوى_N = 100 * N^1.5
+function xpForLevel(level) {
+  return Math.floor(100 * Math.pow(level, 1.5));
+}
+
+function getLevelFromXP(xp) {
+  let level = 0;
+  let total = 0;
+  while (true) {
+    const needed = xpForLevel(level + 1);
+    if (total + needed > xp) break;
+    total += needed;
+    level++;
+  }
+  return level;
+}
+
+function xpToNextLevel(xp) {
+  const level  = getLevelFromXP(xp);
+  let   total  = 0;
+  for (let i = 1; i <= level; i++) total += xpForLevel(i);
+  const needed = xpForLevel(level + 1);
+  return { current: xp - total, needed, level };
+}
+
+// ─── قراءة وكتابة بيانات المستويات ──────────────────────────────────────
+
+function getLevels() {
+  return readJSON("levels.json") || {};
+}
+
+function saveLevels(data) {
+  writeJSON("levels.json", data);
+}
+
+function getUserLevel(data, userId) {
+  if (!data[userId]) {
+    data[userId] = {
+      xp: 0, level: 0,
+      weeklyXp: 0,
+      lastMessage: 0,
+      weekStart: getWeekStart(),
+    };
+  }
+  return data[userId];
+}
+
+function getWeekStart() {
+  const now = new Date();
+  const day = now.getDay();
+  const diff = now.getDate() - day + (day === 0 ? -6 : 1);
+  const monday = new Date(now.setDate(diff));
+  monday.setHours(0, 0, 0, 0);
+  return monday.getTime();
+}
+
+// ─── تتبع المستخدمين في الصوت ────────────────────────────────────────────
+
+const voiceActive = new Map(); // userId → joinTimestamp
+
+// ─── معالجة رسالة جديدة ──────────────────────────────────────────────────
+
+async function handleMessage(message) {
+  if (message.author.bot) return;
+  if (!message.guild)     return;
+
+  const data     = getLevels();
+  const user     = getUserLevel(data, message.author.id);
+  const now      = Date.now();
+
+  // cooldown — منع XP الـ spam
+  if (now - user.lastMessage < XP_COOLDOWN_MS) return;
+  user.lastMessage = now;
+
+  // أضف XP مع عشوائية بسيطة (10-20)
+  const gained = XP_PER_MESSAGE + Math.floor(Math.random() * 6);
+  const oldLevel = user.level;
+
+  user.xp        += gained;
+  user.weeklyXp  += gained;
+  user.level      = getLevelFromXP(user.xp);
+
+  // تحقق من تغيير الأسبوع
+  const currentWeekStart = getWeekStart();
+  if ((user.weekStart || 0) < currentWeekStart) {
+    user.weeklyXp  = gained;
+    user.weekStart = currentWeekStart;
+  }
+
+  saveLevels(data);
+
+  // ترقية مستوى؟
+  if (user.level > oldLevel) {
+    await handleLevelUp(message.guild, message.author, user.level, message.channel);
+  }
+}
+
+// ─── معالجة دخول/خروج الصوت ─────────────────────────────────────────────
+
+function handleVoiceJoin(userId) {
+  voiceActive.set(userId, Date.now());
+}
+
+function handleVoiceLeave(userId) {
+  voiceActive.delete(userId);
+}
+
+// ─── تيك دوري لحساب XP الصوت ─────────────────────────────────────────────
+
+async function voiceTick(guild) {
+  if (!voiceActive.size) return;
+
+  const data = getLevels();
+  for (const [userId] of voiceActive) {
+    // تحقق أن المستخدم لا يزال في الصوت
+    let member;
+    try { member = await guild.members.fetch(userId); } catch { voiceActive.delete(userId); continue; }
+    if (!member.voice?.channel) { voiceActive.delete(userId); continue; }
+
+    const user = getUserLevel(data, userId);
+    user.xp       += XP_PER_VOICE_MIN;
+    user.weeklyXp += XP_PER_VOICE_MIN;
+    const newLevel = getLevelFromXP(user.xp);
+
+    if (newLevel > user.level) {
+      user.level = newLevel;
+      await handleLevelUp(guild, member.user, newLevel, null);
+    } else {
+      user.level = newLevel;
+    }
+  }
+  saveLevels(data);
+}
+
+// ─── إشعار الترقية ───────────────────────────────────────────────────────
+
+async function handleLevelUp(guild, user, newLevel, fallbackChannel) {
+  const config = getConfig();
+
+  // إعطاء رتبة المستوى إن وجدت
+  const levelRoles = config.levelRoles || {};
+  if (levelRoles[newLevel]) {
+    try {
+      const member = await guild.members.fetch(user.id);
+      await member.roles.add(levelRoles[newLevel]);
+    } catch {}
+  }
+
+  // إشعار الترقية
+  const channelId = config.levelUpChannelId;
+  const channel   = channelId
+    ? await guild.channels.fetch(channelId).catch(() => null)
+    : fallbackChannel;
+
+  if (!channel) return;
+
+  const embed = new EmbedBuilder()
+    .setColor(0xffd700)
+    .setTitle("🎉 ترقية مستوى!")
+    .setDescription(`<@${user.id}> وصل إلى **المستوى ${newLevel}** 🚀`)
+    .setThumbnail(user.displayAvatarURL?.() || null)
+    .setFooter({ text: `استمر في التحدث لترتفع أكثر!` });
+
+  await channel.send({ embeds: [embed] }).catch(() => {});
+}
+
+// ─── رتبة أكثر متكلم أسبوعياً ────────────────────────────────────────────
+
+async function updateWeeklyTop(guild) {
+  const config = getConfig();
+  const roleId = config.weeklyTopRoleId;
+  if (!roleId) return;
+
+  const data    = getLevels();
+  const entries = Object.entries(data);
+  if (!entries.length) return;
+
+  // أكثر شخص XP هذا الأسبوع
+  entries.sort((a, b) => (b[1].weeklyXp || 0) - (a[1].weeklyXp || 0));
+  const [topUserId] = entries[0];
+
+  // سحب الرتبة من الجميع ثم إعطاؤها للفائز
+  try {
+    const role    = await guild.roles.fetch(roleId);
+    const members = await guild.members.fetch();
+    for (const [, member] of members) {
+      if (member.roles.cache.has(roleId) && member.id !== topUserId) {
+        await member.roles.remove(roleId).catch(() => {});
+      }
+    }
+    const topMember = await guild.members.fetch(topUserId).catch(() => null);
+    if (topMember) await topMember.roles.add(roleId).catch(() => {});
+
+    // إشعار في قناة المستوى
+    const channelId = config.levelUpChannelId;
+    if (channelId) {
+      const ch = await guild.channels.fetch(channelId).catch(() => null);
+      if (ch) {
+        const embed = new EmbedBuilder()
+          .setColor(0xffd700)
+          .setTitle("🏆 أكثر متكلم هذا الأسبوع!")
+          .setDescription(`تهانينا لـ <@${topUserId}> على الحصول على رتبة **${role.name}** هذا الأسبوع! 🎉`)
+          .addFields({ name: "📊 XP هذا الأسبوع", value: String(entries[0][1].weeklyXp || 0) });
+        await ch.send({ embeds: [embed] }).catch(() => {});
+      }
+    }
+  } catch (e) {
+    console.error("❌  Weekly top role error:", e.message);
+  }
+
+  // إعادة تصفير الـ weeklyXp
+  for (const [uid] of entries) {
+    data[uid].weeklyXp  = 0;
+    data[uid].weekStart = getWeekStart();
+  }
+  saveLevels(data);
+  console.log(`🏆  Weekly top role given to ${topUserId}`);
+}
+
+// ─── الأوامر ─────────────────────────────────────────────────────────────
+
+async function handleCommand(message) {
+  const content = message.content.trim();
+
+  if (content === "-ترتيب") { await cmdLeaderboard(message); return true; }
+
+  if (content.startsWith("-مستوى")) {
+    await cmdLevel(message);
+    return true;
+  }
+
+  if (content.startsWith("-إعادة-xp") || content.startsWith("-reset-xp")) {
+    if (!isMod(message.member)) { await message.reply("⛔ ليس لديك صلاحية."); return true; }
+    await cmdResetXP(message);
+    return true;
+  }
+
+  if (content.startsWith("-رتبة-مستوى")) {
+    if (!isMod(message.member)) { await message.reply("⛔ ليس لديك صلاحية."); return true; }
+    await cmdSetLevelRole(message);
+    return true;
+  }
+
+  return false;
+}
+
+// ── -ترتيب ──────────────────────────────────────────────────────────────
+
+async function cmdLeaderboard(message) {
+  const data    = getLevels();
+  const entries = Object.entries(data)
+    .sort((a, b) => b[1].xp - a[1].xp)
+    .slice(0, 10);
+
+  if (!entries.length) { await message.reply("📋 لا يوجد بيانات XP بعد."); return; }
+
+  const medals = ["🥇","🥈","🥉"];
+  const lines  = entries.map(([uid, d], i) => {
+    const { level, current, needed } = xpToNextLevel(d.xp);
+    return `${medals[i] || `**${i + 1}.**`} <@${uid}> — المستوى **${level}** | XP: **${d.xp}** | هذا الأسبوع: **${d.weeklyXp || 0}**`;
+  });
+
+  const embed = new EmbedBuilder()
+    .setColor(0xffd700)
+    .setTitle("🏆 أكثر المتكلمين")
+    .setDescription(lines.join("\n"))
+    .setFooter({ text: `يُحدَّث مع كل رسالة وجلسة صوت` });
+
+  await message.reply({ embeds: [embed] });
+}
+
+// ── -مستوى [@مستخدم] ────────────────────────────────────────────────────
+
+async function cmdLevel(message) {
+  const target = message.mentions.users.first() || message.author;
+  const data   = getLevels();
+  const user   = getUserLevel(data, target.id);
+  const { level, current, needed } = xpToNextLevel(user.xp);
+  const progress = Math.floor((current / needed) * 20);
+  const bar      = "█".repeat(progress) + "░".repeat(20 - progress);
+
+  const embed = new EmbedBuilder()
+    .setColor(0x5865f2)
+    .setTitle(`⭐ مستوى ${target.username}`)
+    .setThumbnail(target.displayAvatarURL())
+    .addFields(
+      { name: "📊 المستوى",       value: String(level),             inline: true },
+      { name: "✨ XP الكلي",      value: String(user.xp),           inline: true },
+      { name: "📅 XP الأسبوع",    value: String(user.weeklyXp || 0), inline: true },
+      { name: "📈 التقدم",        value: `\`${bar}\` ${current}/${needed} XP` },
+    );
+
+  await message.reply({ embeds: [embed] });
+}
+
+// ── -إعادة-xp @مستخدم ───────────────────────────────────────────────────
+
+async function cmdResetXP(message) {
+  const target = message.mentions.users.first();
+  if (!target) { await message.reply("ℹ️ `-إعادة-xp @مستخدم`"); return; }
+
+  const data = getLevels();
+  if (data[target.id]) {
+    data[target.id].xp       = 0;
+    data[target.id].level    = 0;
+    data[target.id].weeklyXp = 0;
+    saveLevels(data);
+  }
+  await message.reply(`✅ تم إعادة تعيين XP لـ <@${target.id}>.`);
+}
+
+// ── -رتبة-مستوى [مستوى] @رتبة ──────────────────────────────────────────
+
+async function cmdSetLevelRole(message) {
+  const parts   = message.content.trim().split(" ");
+  const level   = parseInt(parts[1]);
+  const roleId  = message.mentions.roles.first()?.id;
+
+  if (isNaN(level) || !roleId) {
+    await message.reply("ℹ️ `-رتبة-مستوى [رقم المستوى] @رتبة`\nمثال: `-رتبة-مستوى 5 @VIP`");
+    return;
+  }
+
+  const config = getConfig();
+  if (!config.levelRoles) config.levelRoles = {};
+  config.levelRoles[level] = roleId;
+  require("../utils.js").saveConfig(config);
+
+  await message.reply(`✅ المستوى **${level}** سيعطي رتبة <@&${roleId}> تلقائياً.`);
+}
+
+module.exports = {
+  handleMessage,
+  handleVoiceJoin,
+  handleVoiceLeave,
+  voiceTick,
+  updateWeeklyTop,
+  handleCommand,
+};
